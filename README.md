@@ -18,3 +18,4 @@ docker compose exec ros2 bash # access container shell
 ros2 launch openarm_mujoco_control openarm_mujoco.launch.py # run ros2 node
 ```
 ![demo](images/demo.png)
+![tf_tree](images/tf_tree.jpg)
