@@ -21,6 +21,7 @@ install(PROGRAMS
   scripts/obj_detect_node.py
   scripts/detect_affordance_node.py
   scripts/predict_grasp_node.py
+  scripts/pub_cam_static_tf.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

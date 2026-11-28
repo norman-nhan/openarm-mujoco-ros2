@@ -1,13 +1,10 @@
 import os
-import xacro
-import yaml
 from ament_index_python.packages import get_package_share_directory
-from launch import LaunchDescription, LaunchContext
+from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, OpaqueFunction, Shutdown
 from launch.substitutions import Command, FindExecutable, LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterFile, ParameterValue
-from launch_ros.substitutions import FindPackageShare
 
 from moveit_configs_utils import MoveItConfigsBuilder
 
@@ -173,7 +170,14 @@ def launch_setup(context):
         parameters=[ParameterFile(cam_cfg_path),],
         # parameters=[{"use_sim_time": True}],
     )
-    nodes.extend([collision_obj_node, mujoco_pc_node])
+    cam_static_tf_node = Node(
+        package="openarm_mujoco_control",
+        executable="pub_cam_static_tf.py",
+        name="cam_static_tf_publisher",
+        output="screen",
+        parameters=[{"xml_path": scene.perform(context)}]
+    )
+    nodes.extend([collision_obj_node, mujoco_pc_node, cam_static_tf_node])
     return nodes
 
 

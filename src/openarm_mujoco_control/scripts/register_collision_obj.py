@@ -9,7 +9,6 @@ from shape_msgs.msg import SolidPrimitive
 from moveit_msgs.msg import CollisionObject, PlanningScene
 from moveit_msgs.srv import ApplyPlanningScene
 
-
 class CollisionObjPublisher(Node):
     def __init__(self):
         super().__init__("mujoco_collision_obj_publisher")
