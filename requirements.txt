@@ -1,0 +1,11 @@
+--extra-index-url https://download.pytorch.org/whl/cu128
+torch 
+torchvision
+ultralytics
+mujoco
+open3d
+scikit-learn
+transformers
+supervision
+numpy==1.26.4
+opencv-python==4.11.0.86

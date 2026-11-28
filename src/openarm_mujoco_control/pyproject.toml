@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "openarm-affordance-model"
+version = "0.1.0"
+description = "Dual-encoder human affordance inference model for OpenArm ROS 2"
+requires-python = ">=3.10"
+dependencies = [
+  "numpy",
+  "PyYAML",
+  "torch",
+]
+
+[tool.setuptools]
+packages = ["affordance_model"]
+
+[tool.setuptools.package-data]
+affordance_model = ["checkpoints/*.pt"]

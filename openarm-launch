@@ -1,0 +1,46 @@
+#!/bin/bash
+
+# launching openarm v1.0 bringup 
+# ros2 launch openarm_bringup openarm.bimanual.launch.py arm_type:=v10 use_fake_hardware:=false
+
+# launch moveit openarm v1.0 demo
+# ros2 launch openarm_bimanual_moveit_config demo.launch.py arm_type:=v1.0
+
+# launch realsense camera node
+# ros2 launch realsense2_camera rs_launch.py \
+#   enable_color:=true \
+#   enable_depth:=true \
+#   rgb_camera.color_profile:=640x480x30 \
+#   depth_module.depth_profile:=640x480x30 \
+#   enable_sync:=true \
+#   align_depth.enable:=true \
+#   # run node with cloud is very unstable
+#   # pointcloud.enable:=true \
+#   # pointcloud.stream_profile:=2 \
+#   # pointcloud.ordered_pc:=true \
+#   # pointcloud.allow_no_texture_points:=true
+
+
+# launch orbbec camera node
+ros2 launch orbbec_camera femto_bolt.launch.py \
+  enable_color:=true \
+  enable_depth:=true \
+  color_width:=1280 \
+  color_height:=720 \
+  depth_width:=640 \
+  depth_height:=576 \
+  depth_registration:=true \
+  align_mode:=SW \
+  align_target_stream:=COLOR \
+  enable_frame_sync:=true
+
+source .venv/bin/activate
+
+# launch obj detect node to get segmentation mask
+ros2 run openarm_mujoco_control obj_detect_node.py
+
+# launch human grasp affordance node
+ros2 run openarm_mujoco_control detect_affordance_node.py 
+
+# launch robot grasp prediction node
+ros2 run openarm_mujoco_control predict_grasp_node.py

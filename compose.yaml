@@ -1,0 +1,32 @@
+services:
+  ros2: # service name 
+    build:
+      context: .
+      dockerfile: Dockerfile
+
+    image: easy-handover:dev
+    container_name: easy-handover
+
+    privileged: true
+    gpus: all
+    network_mode: host
+    ipc: host
+
+    environment:
+      - DISPLAY=${DISPLAY}
+      - QT_X11_NO_MITSHM=1
+      - NVIDIA_VISIBLE_DEVICES=all
+      - NVIDIA_DRIVER_CAPABILITIES=all
+      - __NV_PRIME_RENDER_OFFLOAD=1
+      - __GLX_VENDOR_LIBRARY_NAME=nvidia
+
+    volumes:
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw
+      - /dev:/dev
+      - ./:/ros2_ws
+      - ./.container_bashrc:/ros2_ws/.bashrc:ro
+
+    working_dir: /ros2_ws
+    stdin_open: true
+    tty: true
+    entrypoint: ["/bin/bash"]
