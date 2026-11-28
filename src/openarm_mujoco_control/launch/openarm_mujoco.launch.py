@@ -99,17 +99,26 @@ def launch_setup(context):
             " ", mujoco_xacro_path,
             " scene:=", scene,
             " headless:=", headless,
+            " bimanual:=true",
+            " ros2_control:=false", 
         ]
     )
     robot_description = {
-        "robot_description": ParameterValue(robot_description_content.perform(context), value_type=str) # Run xacro command save result as str.
+        "robot_description": ParameterValue(
+            robot_description_content.perform(context), 
+            value_type=str
+        ) # Run xacro command save result as str.
     }
     robot_state_publisher_node = Node(
         package="robot_state_publisher",
         executable="robot_state_publisher",
-        parameters=[robot_description, {"use_sim_time": True}],
-        output="both",
-    )
+        name="robot_state_publisher",
+        output="screen",
+        parameters=[
+            robot_description,
+            {"use_sim_time": True},
+        ],
+    )    
     controller_path = os.path.join(package_share, "config", "mujoco_controllers.yaml")
     cam_cfg_path = os.path.join(package_share, "config", "mujoco_cameras.yaml")
     mujoco_ros2_control_node = Node(

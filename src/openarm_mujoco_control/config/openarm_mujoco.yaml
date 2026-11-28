@@ -1,0 +1,10 @@
+/detect_obj_node:
+  ros__parameters:
+    info_topic: /head_camera/camera_info
+    rgb_topic: /head_camera/color
+    depth_topic: /head_camera/depth
+    depth_unit_m: 1.0
+    out_dir: /ros2_ws/test_results/mujoco
+/predict_grasp_node:
+  ros__parameters:
+    output_path: /ros2_ws/test_results/mujoco/grasp_candidates.npz

@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+from pathlib import Path
+
 import rclpy
 from rclpy.node import Node
 from std_msgs.msg import Header
@@ -9,16 +11,14 @@ from rclpy.qos import qos_profile_sensor_data
 from openarm_mujoco_control.srv import DetectObj
 from grounded_sam_utils import (
     load_ground_dino_model, load_mobile_sam,
-    run_nms, infer_gdino, infer_sam, get_sv_detections_and_labels, save_segmentation_results
+    run_nms, infer_gdino, infer_sam, 
+    get_sv_detections_and_labels, save_segmentation_results
 )
 import cv2
 from cv_bridge import CvBridge
 import numpy as np
 import open3d as o3d
 from scipy.spatial import cKDTree
-from grounded_sam_utils import OUT_DIR
-OUT_CLOUD = OUT_DIR / "filtered_obj_cloud.ply"
-OUT_CLOUD_ORIGIN = OUT_DIR / "origin_obj_cloud.ply"
 
 class DetectObjNode(Node):
     def __init__(self):
@@ -57,6 +57,8 @@ class DetectObjNode(Node):
             "box_threshold": 0.26,
             "text_threshold": 0.26,
             'nms_threshold': 0.8,
+            # save dir
+            "out_dir": "/ros2_ws/test_results/mujoco"
         }
         for p,v in default_params.items():
             self.declare_parameter(p, v)
@@ -84,8 +86,12 @@ class DetectObjNode(Node):
             self.detect_obj_callback,
         )
         self.pc_pub = self.create_publisher(PointCloud2, str(self.get_parameter("cloud_topic").value), 10)
-
-        self.get_logger().info("Initialize DetectObjNode completed!")
+        
+        # create save dir
+        self.out_dir = Path(self.get_parameter("out_dir").value)
+        self.out_dir.mkdir(parents=True, exist_ok=True)
+        
+        self.get_logger().info("=== Initialize detect_obj_node completed! ===")
 
     def cam_info_callback(self, msg: CameraInfo):
         self.img_h = msg.height
@@ -153,6 +159,9 @@ class DetectObjNode(Node):
             image=img,
             detections=sam_detections,
             labels=labels,
+            out_box_file=self.out_dir / "groundingdino_annotated_image.jpg",
+            out_seg_file=self.out_dir / "grounded_mobile_sam_annotated_image.jpg",
+            out_bimask_file=self.out_dir / "grounded_mobile_sam_bin_mask.jpg"
         )
 
         return sam_detections
@@ -173,7 +182,7 @@ class DetectObjNode(Node):
             origin_xyz = self.get_segment_cloud(binary_mask)
             self.save_object_cloud(
                 object_xyz=origin_xyz,
-                output_path=OUT_CLOUD_ORIGIN
+                output_path=self.out_dir / "origin_obj_cloud.ply"
             )
             # Remove noise
             filtered_xyz = self.remove_noise(
@@ -200,7 +209,7 @@ class DetectObjNode(Node):
             )
             self.save_object_cloud(
                 object_xyz=filtered_xyz, 
-                output_path=OUT_CLOUD
+                output_path=self.out_dir / "filtered_obj_cloud.ply"
             )
             
             response.success = True

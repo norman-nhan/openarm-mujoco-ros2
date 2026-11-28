@@ -2,10 +2,12 @@
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="openarm_mujoco">
   <xacro:arg name="scene" default="/ros2_ws/src/openarm_mujoco_control/assets/scene.xml"/>
   <xacro:arg name="headless" default="false"/>
+  <xacro:arg name="bimanual" default="true"/>
+  <xacro:arg name="ros2_control" default="false"/>
 
-  <!-- A full URDF is not needed for ros2_control. MoveIt can add one later. -->
-  <link name="world"/>
-
+  <xacro:include filename="$(find openarm_description)/assets/robot/openarm_v1.0/urdf/openarm_v10.urdf.xacro"/>
+  
+  <!-- Adding mujoco ros2 configuration -->
   <ros2_control name="OpenArmMujoco" type="system">
     <hardware>
       <plugin>mujoco_ros2_control/MujocoSystemInterface</plugin>

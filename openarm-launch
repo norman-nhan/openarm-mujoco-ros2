@@ -37,10 +37,11 @@ ros2 launch orbbec_camera femto_bolt.launch.py \
 source .venv/bin/activate
 
 # launch obj detect node to get segmentation mask
-ros2 run openarm_mujoco_control obj_detect_node.py
+cd src/openarm_mujoco_control
+ros2 run openarm_mujoco_control obj_detect_node.py --ros-args --params-file config/openarm_mujoco.yaml
 
 # launch human grasp affordance node
 ros2 run openarm_mujoco_control detect_affordance_node.py 
 
 # launch robot grasp prediction node
-ros2 run openarm_mujoco_control predict_grasp_node.py
+ros2 run openarm_mujoco_control predict_grasp_node.py --ros-args --params-file config/openarm_mujoco.yaml

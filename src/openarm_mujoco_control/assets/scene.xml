@@ -15,7 +15,7 @@ limitations under the License.
 -->
 
 <mujoco model="openarm_bimanual scene">
-  <include file="openarm_bimanual.xml"/>
+  <include file="openarm_bimanual.xml"/> <!-- adding mjcf file -->
   <statistic center="0 0 0.43" extent=".85" meansize="0.05"/>
 
   <visual>
@@ -47,8 +47,14 @@ limitations under the License.
       rgba="0.55 0.38 0.20 1"/>
 
     <camera name="env_camera"
-      pos="0.8 0 1.2"
-      xyaxes="0 1 0 -0.8 0 0.6"
+      pos="0.8 0 0.8"
+      quat="0.653281 0.270598 0.270598 0.653281"
+      fovy="60"
+      resolution="640 480"/>
+    
+    <camera name="head_camera"
+      pos="0.2 0 0.8"
+      quat="0.653281 0.270598 -0.270598 -0.653281"
       fovy="60"
       resolution="640 480"/>
 

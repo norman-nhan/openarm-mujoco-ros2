@@ -15,11 +15,9 @@ from visualization_msgs.msg import Marker, MarkerArray
 from geometry_msgs.msg import Point
 from scipy.spatial.transform import Rotation
 from affordance_model.cograspnet import CoGraspNet
-from grounded_sam_utils import OUT_DIR
 
 CKPT = "/ros2_ws/src/openarm_mujoco_control/affordance_model/checkpoints/cograspnet.pt"
 DEVICE = "cuda"
-OUT_GRASP = OUT_DIR / "grasp_candidates.npz"
 
 class PredictGraspNode(Node):
 
@@ -29,7 +27,7 @@ class PredictGraspNode(Node):
         default_params = {
             "ckpt": CKPT,
             "input_topic": "/human_affordance_cloud",
-            "output_path": OUT_GRASP,
+            "output_path": "/ros2_ws/test_results/mujoco/grasp_candidates.npz",
             "max_visualized_grasps": 30,
         }
 
@@ -81,9 +79,7 @@ class PredictGraspNode(Node):
             10,
         )
 
-        self.get_logger().info(
-            "PredictGraspNode initialized"
-        )
+        self.get_logger().info("=== predict_grasp_node initialized successfully ===")
 
     def publish_grasp_markers(
         self,

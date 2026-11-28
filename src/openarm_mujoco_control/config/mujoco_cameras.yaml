@@ -9,3 +9,8 @@
           info_topic: /env_camera/camera_info
           image_topic: /env_camera/color
           depth_topic: /env_camera/depth
+        head_camera:
+          frame_name: head_camera
+          info_topic: /head_camera/camera_info
+          image_topic: /head_camera/color
+          depth_topic: /head_camera/depth

@@ -7,7 +7,7 @@ import torchvision
 from transformers import AutoProcessor, AutoModelForZeroShotObjectDetection
 from mobile_sam import SamPredictor, sam_model_registry
 
-MOBILE_SAM_CHECKPOINT_PATH = "/ros2_ws/src/openarm_mujoco_control/assets/mobile_sam.pt"
+MOBILE_SAM_CHECKPOINT_PATH = "/ros2_ws/src/openarm_mujoco_control/weights/mobile_sam.pt"
 BOX_THRESHOLD = 0.3
 TEXT_THRESHOLD = 0.3
 NMS_THRESHOLD = 0.8
