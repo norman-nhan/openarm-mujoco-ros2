@@ -4,7 +4,14 @@
 ```
 docker compose up --build -d
 ```
-
+**Install dependencies**
+```
+uv pip install -r requirements.txt
+```
+**Download ycb dataset**
+```
+python download_ycb.py
+```
 **Run a simple test**
 ```
 docker compose exec ros2 bash # access container shell
