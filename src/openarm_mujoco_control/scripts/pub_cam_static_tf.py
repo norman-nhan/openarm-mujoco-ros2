@@ -23,17 +23,13 @@ class CamStaticTFPublisher(Node):
         mj.mj_forward(model, data)
         
         transforms = []
+
+        self.get_logger().info(
+            f"Found {model.ncam} cameras in {xml_path}"
+        )
+
         for cam_id in range(model.ncam):
-            # skip cam body that is not fixed to world
-            if (
-                model.cam_bodyid[cam_id] != 0
-                or model.cam_mode[cam_id] != mj.mjtCamLight.mjCAMLIGHT_FIXED
-            ):
-                self.get_logger().warning(
-                    f"Skipping camera {cam_name}: not fixed to world"
-                )
-                continue
-            
+
             cam_name = mj.mj_id2name(
                 model,
                 mj.mjtObj.mjOBJ_CAMERA,
@@ -43,12 +39,39 @@ class CamStaticTFPublisher(Node):
             if cam_name is None:
                 continue
 
+            body_id = model.cam_bodyid[cam_id]
+            cam_mode = model.cam_mode[cam_id]
+
+            body_name = mj.mj_id2name(
+                model,
+                mj.mjtObj.mjOBJ_BODY,
+                int(body_id),
+            )
+
+            self.get_logger().info(
+                f"Camera: {cam_name}, "
+                f"body: {body_name}, "
+                f"body_id: {body_id}, "
+                f"mode: {cam_mode}"
+            )
+
+            # Skip cameras not fixed directly to world
+            if (
+                body_id != 0
+                or cam_mode != mj.mjtCamLight.mjCAMLIGHT_FIXED
+            ):
+                self.get_logger().warning(
+                    f"Skipping camera {cam_name}: not fixed to world"
+                )
+                continue
+
             pos = data.cam_xpos[cam_id].copy()
             rot = data.cam_xmat[cam_id].reshape(3, 3).copy()
 
             # MuJoCo to ROS optical convention
             rot = rot @ np.diag([1, -1, -1])
             quat = Rotation.from_matrix(rot).as_quat()
+
             tf = self.create_static_tf(
                 pos=pos,
                 quat=quat,
@@ -57,9 +80,21 @@ class CamStaticTFPublisher(Node):
             )
 
             transforms.append(tf)
-            
-        # Publish all static transformations
-        self.static_tf_broadcaster.sendTransform(transforms)
+
+            self.get_logger().info(
+                f"Prepared TF: world -> {cam_name}"
+            )
+
+        if transforms:
+            self.static_tf_broadcaster.sendTransform(transforms)
+
+            self.get_logger().info(
+                f"Published {len(transforms)} static transformations"
+            )
+        else:
+            self.get_logger().error(
+                "No valid static camera transformations found!"
+            )
 
     def create_static_tf(self, pos, quat, parent_frame, child_frame):
         tf = TransformStamped()

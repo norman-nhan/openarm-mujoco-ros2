@@ -8,3 +8,29 @@
 /predict_grasp_node:
   ros__parameters:
     output_path: /ros2_ws/test_results/mujoco/grasp_candidates.npz
+/exec_grasp_node:
+  ros__parameters:
+    grasp_pose_topic: "/grasp_candidates"
+    side: "left"
+    pre_grasp_dist: 0.05
+
+    # Motion planning
+    planning:
+      pipeline_id: "ompl"
+      # planner_id: "RRTConnectkConfigDefault"
+      allowed_planning_time: 5.0
+      num_planning_attempts: 5
+      max_velocity_scaling_factor: 0.2
+      max_acceleration_scaling_factor: 0.2
+
+    # Goal constraints
+    constraints:
+      position_tolerance: 0.005
+      orientation_tolerance: 0.05
+
+    # Cartesian path
+    cartesian:
+      max_step: 0.005
+      jump_threshold: 0.0
+      avoid_collisions: true
+      min_fraction: 1.0

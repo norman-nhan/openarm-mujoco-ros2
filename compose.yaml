@@ -19,12 +19,13 @@ services:
       - NVIDIA_DRIVER_CAPABILITIES=all
       - __NV_PRIME_RENDER_OFFLOAD=1
       - __GLX_VENDOR_LIBRARY_NAME=nvidia
-
+      - CUDA_HOME=/usr/local/cuda-12.8 
     volumes:
       - /tmp/.X11-unix:/tmp/.X11-unix:rw
       - /dev:/dev
       - ./:/ros2_ws
       - ./.container_bashrc:/ros2_ws/.bashrc:ro
+      - /usr/local/cuda-12.8:/usr/local/cuda-12.8:ro
 
     working_dir: /ros2_ws
     stdin_open: true

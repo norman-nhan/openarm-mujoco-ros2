@@ -22,21 +22,24 @@
 
 
 # launch orbbec camera node
-ros2 launch orbbec_camera femto_bolt.launch.py \
-  enable_color:=true \
-  enable_depth:=true \
-  color_width:=1280 \
-  color_height:=720 \
-  depth_width:=640 \
-  depth_height:=576 \
-  depth_registration:=true \
-  align_mode:=SW \
-  align_target_stream:=COLOR \
-  enable_frame_sync:=true
+# ros2 launch orbbec_camera femto_bolt.launch.py \
+#   enable_color:=true \
+#   enable_depth:=true \
+#   color_width:=1280 \
+#   color_height:=720 \
+#   depth_width:=640 \
+#   depth_height:=576 \
+#   depth_registration:=true \
+#   align_mode:=SW \
+#   align_target_stream:=COLOR \
+#   enable_frame_sync:=true
 
-source .venv/bin/activate
+
+# launch openarm mujoco node
+ros2 launch openarm_mujoco_control openarm_mujoco.launch.py
 
 # launch obj detect node to get segmentation mask
+source .venv/bin/activate
 cd src/openarm_mujoco_control
 ros2 run openarm_mujoco_control obj_detect_node.py --ros-args --params-file config/openarm_mujoco.yaml
 
@@ -45,3 +48,9 @@ ros2 run openarm_mujoco_control detect_affordance_node.py
 
 # launch robot grasp prediction node
 ros2 run openarm_mujoco_control predict_grasp_node.py --ros-args --params-file config/openarm_mujoco.yaml
+
+# launch robot grasp execution node
+ros2 run openarm_mujoco_control exec_grasp.py 
+
+# call the service
+ros2 service call /detect_obj openarm_mujoco_control/srv/DetectObj "caption: knife"

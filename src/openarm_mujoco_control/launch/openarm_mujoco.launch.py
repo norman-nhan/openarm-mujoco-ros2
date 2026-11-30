@@ -1,7 +1,8 @@
 import os
+from tkinter import NO
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, OpaqueFunction, Shutdown
+from launch.actions import DeclareLaunchArgument, OpaqueFunction, Shutdown, TimerAction
 from launch.substitutions import Command, FindExecutable, LaunchConfiguration, PathJoinSubstitution
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterFile, ParameterValue
@@ -76,7 +77,7 @@ def moveit_nodes_builder():
         Node(
             package="rviz2",
             executable="rviz2",
-            arguments=["-d", rviz_config],
+            # arguments=["-d", rviz_config],
             parameters=[params],
             output="screen",
         ),
@@ -87,6 +88,7 @@ def launch_setup(context):
     package_share = get_package_share_directory("openarm_mujoco_control")
     scene = LaunchConfiguration("scene")
     headless = LaunchConfiguration("headless")
+    sim_time = {"use_sim_time": True}
     mujoco_xacro_path = os.path.join(package_share, "urdf", "openarm_mujoco.urdf.xacro")
     
     # Declare the xacro command. The equivalent command: 
@@ -113,16 +115,18 @@ def launch_setup(context):
         output="screen",
         parameters=[
             robot_description,
-            {"use_sim_time": True},
+            sim_time,
         ],
-    )    
+    )
+    
+    # === Build mujoco_ros2_control node ===
     controller_path = os.path.join(package_share, "config", "mujoco_controllers.yaml")
     cam_cfg_path = os.path.join(package_share, "config", "mujoco_cameras.yaml")
     mujoco_ros2_control_node = Node(
         package="mujoco_ros2_control",
         executable="ros2_control_node",
         parameters=[
-            {"use_sim_time": True}, 
+            sim_time,
             ParameterFile(controller_path),
             ParameterFile(cam_cfg_path),
         ],
@@ -136,7 +140,7 @@ def launch_setup(context):
     )
     nodes = [robot_state_publisher_node, mujoco_ros2_control_node]
 
-    # create controller manager node for each controller
+    # Spawn controller manager node for each controller
     controller_list = [
         "joint_state_broadcaster",
         "left_joint_trajectory_controller",
@@ -154,7 +158,14 @@ def launch_setup(context):
             )
         )
 
-    nodes.extend(moveit_nodes_builder())
+    # Wait for the simulation initialized before running moveit2
+    nodes.append(
+        TimerAction(
+            period=2.0,
+            actions=moveit_nodes_builder(),
+        )
+    )
+    # register fixed collision obj to moveit planning scene
     collision_obj_node = Node(
         package="openarm_mujoco_control",
         executable="register_collision_obj.py",
@@ -162,22 +173,54 @@ def launch_setup(context):
         output="screen",
         # parameters=[{"use_sim_time": True}],
     )
-    mujoco_pc_node = Node(
-        package="openarm_mujoco_control",
-        executable="pc_node.py",
-        name="mujoco_cloud_publisher",
-        output="screen",
-        parameters=[ParameterFile(cam_cfg_path),],
-        # parameters=[{"use_sim_time": True}],
-    )
+    # mujoco_pc_node = Node(
+    #     package="openarm_mujoco_control",
+    #     executable="pc_node.py",
+    #     name="mujoco_cloud_publisher",
+    #     output="screen",
+    #     parameters=[ParameterFile(cam_cfg_path),],
+    #     # parameters=[{"use_sim_time": True}],
+    # )
+    # publish ros2 static tf for camera from mujoco
     cam_static_tf_node = Node(
         package="openarm_mujoco_control",
         executable="pub_cam_static_tf.py",
         name="cam_static_tf_publisher",
         output="screen",
-        parameters=[{"xml_path": scene.perform(context)}]
+        parameters=[
+            sim_time,
+            {"xml_path": scene.perform(context)},
+        ]
     )
-    nodes.extend([collision_obj_node, mujoco_pc_node, cam_static_tf_node])
+    openarm_mujoco_launch_cfg_path = os.path.join(package_share, "config", "openarm_mujoco.yaml")
+    obj_detect_node = Node(
+        package="openarm_mujoco_control",
+        executable="obj_detect_node.py",
+        output="screen",
+        parameters=[ParameterFile(openarm_mujoco_launch_cfg_path)],
+    )
+    affordance_detect_node = Node(
+        package="openarm_mujoco_control",
+        executable="detect_affordance_node.py",
+        output="screen",
+        parameters=[ParameterFile(openarm_mujoco_launch_cfg_path)],
+    )
+    grasp_predict_node = Node(
+        package="openarm_mujoco_control",
+        executable="predict_grasp_node.py",
+        output="screen",
+        parameters=[ParameterFile(openarm_mujoco_launch_cfg_path)],
+    )
+
+    nodes.extend([
+        collision_obj_node, 
+        # mujoco_pc_node, 
+        cam_static_tf_node,
+        obj_detect_node,
+        affordance_detect_node,
+        grasp_predict_node,
+    ])
+
     return nodes
 
 

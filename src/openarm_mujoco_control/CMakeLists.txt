@@ -12,7 +12,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
 ament_export_dependencies(rosidl_default_runtime)
 ament_python_install_package(affordance_model)
 
-install(DIRECTORY config launch urdf
+install(DIRECTORY config launch urdf affordance_model
   DESTINATION share/${PROJECT_NAME}
 )
 install(PROGRAMS 
@@ -21,7 +21,10 @@ install(PROGRAMS
   scripts/obj_detect_node.py
   scripts/detect_affordance_node.py
   scripts/predict_grasp_node.py
+  scripts/predict_graspnet_node.py
   scripts/pub_cam_static_tf.py
+  scripts/exec_grasp.py
+  scripts/predict_graspnet_node.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

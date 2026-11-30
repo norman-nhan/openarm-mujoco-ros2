@@ -70,10 +70,16 @@ class DetectObjNode(Node):
 
         self.bridge = CvBridge()
         self.rgb_sub = Subscriber(
-            self, Image, str(self.get_parameter("rgb_topic").value), qos_profile=qos_profile_sensor_data
+            self, 
+            Image, 
+            str(self.get_parameter("rgb_topic").value), 
+            qos_profile=qos_profile_sensor_data
         )
         self.depth_sub = Subscriber(
-            self, Image, str(self.get_parameter("depth_topic").value), qos_profile=qos_profile_sensor_data
+            self, 
+            Image, 
+            str(self.get_parameter("depth_topic").value), 
+            qos_profile=qos_profile_sensor_data
         )
         self.sync = ApproximateTimeSynchronizer(
             [self.rgb_sub, self.depth_sub],
@@ -83,13 +89,18 @@ class DetectObjNode(Node):
         self.sync.registerCallback(self.rgbd_callback)
 
         self.cam_info_sub = self.create_subscription(
-            CameraInfo, str(self.get_parameter("info_topic").value), self.cam_info_callback, qos_profile=qos_profile_sensor_data
+            CameraInfo, 
+            str(self.get_parameter("info_topic").value), 
+            self.cam_info_callback, 
+            qos_profile=qos_profile_sensor_data
         )
+        
         self.srv = self.create_service(
             DetectObj,
             "detect_obj",
             self.detect_obj_callback,
         )
+        
         self.pc_pub = self.create_publisher(PointCloud2, str(self.get_parameter("cloud_topic").value), 10)
         
         # create save dir
@@ -116,6 +127,7 @@ class DetectObjNode(Node):
                 depth_msg, desired_encoding="passthrough")
             self.depth_encoding = depth_msg.encoding
             self.latest_stamp = depth_msg.header.stamp
+            self.depth_frame = depth_msg.header.frame_id
 
         except Exception as e:
             self.get_logger().error(str(e))
@@ -302,7 +314,7 @@ class DetectObjNode(Node):
         # The PointCloud2 message also has a header which specifies which 
         # coordinate frame it is represented in. 
         header = Header(
-            frame_id="camera_depth_optical_frame", 
+            frame_id=self.depth_frame, 
             stamp=self.latest_stamp
         )
 
@@ -408,10 +420,17 @@ class DetectObjNode(Node):
             self.get_logger().warn("No valid cluster found.")
             return np.empty((0, 3), dtype=np.float32)
 
-        # 3. Find the largest cluster
+        # 3. Find the cluster
         largest_cluster = np.bincount(valid_labels).argmax()
-
         indices = np.where(labels == largest_cluster)[0]
+        # cluster_ids = np.unique(valid_labels)
+        # nearest_cluster = min(
+        #     cluster_ids,
+        #     key=lambda cluster_id: np.median(
+        #         np.asarray(cloud.points)[labels == cluster_id, 2]
+        #     ),
+        # )
+        # indices = np.where(labels == nearest_cluster)[0]
 
         # 4. Keep only the largest cluster
         cloud = cloud.select_by_index(indices)

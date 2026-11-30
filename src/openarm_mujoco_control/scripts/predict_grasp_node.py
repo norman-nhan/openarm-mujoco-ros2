@@ -1,48 +1,45 @@
 #!/usr/bin/env python3
-
+import os
 from pathlib import Path
-
 import numpy as np
 import torch
-import rclpy
+from scipy.spatial.transform import Rotation
 
+import rclpy
 from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import PointCloud2
 from sensor_msgs_py import point_cloud2
-from rclpy.qos import qos_profile_sensor_data
-from geometry_msgs.msg import Pose, PoseArray
+from geometry_msgs.msg import Pose, PoseArray, Point
 from visualization_msgs.msg import Marker, MarkerArray
-from geometry_msgs.msg import Point
-from scipy.spatial.transform import Rotation
-from affordance_model.cograspnet import CoGraspNet
+from ament_index_python.packages import get_package_share_directory
 
-CKPT = "/ros2_ws/src/openarm_mujoco_control/affordance_model/checkpoints/cograspnet.pt"
-DEVICE = "cuda"
+from affordance_model.cograspnet import CoGraspNet
 
 class PredictGraspNode(Node):
 
     def __init__(self):
         super().__init__("predict_grasp_node")
-
+        pkg_share = get_package_share_directory("openarm_mujoco_control")
         default_params = {
-            "ckpt": CKPT,
+            "ckpt": os.path.join(pkg_share, "affordance_model/checkpoints/cograspnet.pt"),
             "input_topic": "/human_affordance_cloud",
             "output_path": "/ros2_ws/test_results/mujoco/grasp_candidates.npz",
             "max_visualized_grasps": 30,
+            "device": "cuda",
+            # publishing topics
+            "grasp_pose_topic": "/grasp_candidates",
+            "grasp_marker_topic": "/grasp_markers",
         }
 
         for p, v in default_params.items():
             self.declare_parameter(p, v)
 
-        self.device = torch.device(DEVICE)
+        self.device = torch.device(self.get_parameter("device").value)
 
         # Load model
-        ckpt_path = Path(
-            self.get_parameter("ckpt").value
-        )
-
         checkpoint = torch.load(
-            ckpt_path,
+            self.get_parameter("ckpt").value,
             map_location=self.device,
             weights_only=False,
         )
@@ -70,12 +67,12 @@ class PredictGraspNode(Node):
         )
         self.grasp_pub = self.create_publisher(
             PoseArray,
-            "/grasp_candidates",
+            self.get_parameter("grasp_pose_topic").value,
             10,
         )
         self.marker_pub = self.create_publisher(
             MarkerArray,
-            "/grasp_markers",
+            self.get_parameter("grasp_marker_topic").value,
             10,
         )
 
@@ -92,7 +89,7 @@ class PredictGraspNode(Node):
         # Remove previously published markers
         clear_marker = Marker()
         clear_marker.action = Marker.DELETEALL
-        clear_marker.header = source_msg.header
+        clear_marker.header.frame_id = source_msg.header.frame_id
         marker_array.markers.append(clear_marker)
 
         finger_length = 0.04
@@ -134,7 +131,11 @@ class PredictGraspNode(Node):
             )
 
             marker = Marker()
-            marker.header = source_msg.header
+            # Visualization uses the latest available transform. This prevents
+            # a one-shot marker update being discarded while the camera's TF
+            # tree is still being discovered by RViz.
+            marker.header.frame_id = source_msg.header.frame_id
+            marker.frame_locked = True
             marker.ns = "grasp_candidates"
             marker.id = i
 
@@ -197,7 +198,6 @@ class PredictGraspNode(Node):
 
     @staticmethod
     def read_affordance_cloud(msg: PointCloud2):
-
         cloud = point_cloud2.read_points(
             msg,
             field_names=["x", "y", "z", "affordance"],
@@ -237,8 +237,8 @@ class PredictGraspNode(Node):
             .to(self.device)
             .clamp(0.0, 1.0)
         )
-
-        prediction = self.model(points, affordance)
+        with torch.no_grad():
+            prediction = self.model(points, affordance)
 
         poses = prediction["grasp_poses"][0].cpu().numpy()
         widths = prediction["grasp_widths"][0].cpu().numpy()
@@ -251,9 +251,7 @@ class PredictGraspNode(Node):
             xyz, affordance = self.read_affordance_cloud(msg)
 
             if len(xyz) == 0:
-                self.get_logger().warning(
-                    "Received empty affordance cloud"
-                )
+                self.get_logger().warning("Received empty affordance cloud")
                 return
 
             poses, widths, anchors = self.predict_grasps(

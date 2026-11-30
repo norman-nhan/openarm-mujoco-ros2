@@ -1,3 +1,4 @@
+# This file is used by mujoco_ros2_control
 /**:
   ros__parameters:
     mujoco_plugins:

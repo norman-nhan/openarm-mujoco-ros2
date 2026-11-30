@@ -1,42 +1,44 @@
 #!/usr/bin/env python3
-from pathlib import Path
+import os
 import traceback
-from matplotlib import colormaps
-import matplotlib.pyplot as plt
+from pathlib import Path
 
 import numpy as np
 import open3d as o3d
+import matplotlib.pyplot as plt
+from matplotlib import colormaps
+
 import rclpy
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import PointCloud2, PointField
 from sensor_msgs_py import point_cloud2
+from ament_index_python.packages import get_package_share_directory
 
 from affordance_model import DualEncoderHumanAffordanceCVAE
 
-from grounded_sam_utils import OUT_DIR
-
-DEFAULT_CKPT = "/ros2_ws/src/openarm_mujoco_control/affordance_model/checkpoints/best.pt"
-DEVICE = "cuda"
-OUT_PATH = OUT_DIR / "affordance_pred.ply"
-OUT_DISTRI = OUT_DIR / "pred_affordance_distribution.png"
-
 class DetectAffordanceNode(Node):
     """Predict per-point human affordance from segmented object clouds."""
-
     def __init__(self):
         super().__init__("detect_affordance_node")
-        self.declare_parameter("input_topic", "/segmented_object_cloud")
-        self.declare_parameter("output_topic", "/human_affordance_cloud")
-        self.declare_parameter("checkpoint", str(DEFAULT_CKPT))
-        self.declare_parameter("num_points", 2048)
-
+        pkg_share = get_package_share_directory("openarm_mujoco_control")
+        default_params = {
+            "input_topic": "/segmented_object_cloud",
+            "output_topic": "/human_affordance_cloud",
+            "checkpoint": os.path.join(pkg_share, "affordance_model/checkpoints/dual_encoder_cvae.pt"),
+            "num_points": 2048,
+            "device": "cuda",
+            "out_dir": "/ros2_ws/test_results/mujoco",
+        }
+        for p,v in default_params.items():
+            self.declare_parameter(p, v)
+        
         input_topic = self.get_parameter("input_topic").value
         output_topic = self.get_parameter("output_topic").value
         checkpoint = Path(self.get_parameter("checkpoint").value)
-        self.num_points = int(self.get_parameter("num_points").value)
+        self.input_num_points = int(self.get_parameter("num_points").value)
 
-        if self.num_points <= 0:
+        if self.input_num_points <= 0:
             raise ValueError("num_points must be positive")
         if not checkpoint.is_file():
             raise FileNotFoundError(f"Affordance checkpoint not found: {checkpoint}")
@@ -44,7 +46,7 @@ class DetectAffordanceNode(Node):
         self.get_logger().info(f"Loading affordance checkpoint: {checkpoint}")
         self.model = DualEncoderHumanAffordanceCVAE.from_checkpoint(
             checkpoint,
-            device=DEVICE,
+            device=self.get_parameter("device").value,
         )
 
         self.publisher = self.create_publisher(
@@ -58,6 +60,10 @@ class DetectAffordanceNode(Node):
             self.cloud_callback,
             qos_profile_sensor_data,
         )
+        # create out_dir
+        self.out_dir = Path(self.get_parameter("out_dir").value)
+        self.out_dir.mkdir(parents=True, exist_ok=True)
+        
         self.get_logger().info(
             f"DetectAffordanceNode ready: {input_topic} -> {output_topic}"
         )
@@ -82,7 +88,7 @@ class DetectAffordanceNode(Node):
             # Sample points
             sampled_xyz = self.sample_points(
                 xyz,
-                self.num_points,
+                self.input_num_points,
             )
 
             # Predict affordance
@@ -116,14 +122,14 @@ class DetectAffordanceNode(Node):
             self.save_affordance_cloud(
                 sampled_xyz,
                 affordance,
-                output_path=OUT_PATH,
+                output_path=self.out_dir / "affordance_pred.ply",
             )
 
             plt.hist(affordance, bins=50)
             plt.xlabel("Affordance score")
             plt.ylabel("Number of points")
             plt.title("Predicted affordance distribution")
-            plt.savefig(OUT_DISTRI)
+            plt.savefig(self.out_dir / "pred_affordance_distribution.png")
             plt.close()
 
         except Exception:
