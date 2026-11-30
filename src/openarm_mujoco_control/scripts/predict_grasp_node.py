@@ -25,7 +25,7 @@ class PredictGraspNode(Node):
             "ckpt": os.path.join(pkg_share, "affordance_model/checkpoints/cograspnet.pt"),
             "input_topic": "/human_affordance_cloud",
             "output_path": "/ros2_ws/test_results/mujoco/grasp_candidates.npz",
-            "max_visualized_grasps": 30,
+            "max_visualized_grasps": 5,
             "device": "cuda",
             # publishing topics
             "grasp_pose_topic": "/grasp_candidates",
@@ -78,90 +78,79 @@ class PredictGraspNode(Node):
 
         self.get_logger().info("=== predict_grasp_node initialized successfully ===")
 
-    def publish_grasp_markers(
-        self,
-        poses,
-        widths,
-        source_msg,
-    ):
+    def publish_grasp_markers(self, poses, widths, source_msg):
         marker_array = MarkerArray()
 
-        # Remove previously published markers
-        clear_marker = Marker()
-        clear_marker.action = Marker.DELETEALL
-        clear_marker.header.frame_id = source_msg.header.frame_id
-        marker_array.markers.append(clear_marker)
+        # Remove previous markers
+        clear = Marker()
+        clear.header = source_msg.header
+        clear.action = Marker.DELETEALL
+        marker_array.markers.append(clear)
 
         finger_length = 0.04
         wrist_length = 0.025
 
-        for i, (transform, width) in enumerate(
-            zip(poses, widths)
-        ):
+        for i, (transform, width) in enumerate(zip(poses, widths)):
+
             width = float(np.asarray(width).item())
 
-            translation = transform[:3, 3]
+            center = transform[:3, 3]
             rotation = transform[:3, :3]
 
-            half_width = width / 2.0
+            # Gripper coordinate convention
+            approach = rotation[:, 2]
+            closing = rotation[:, 1]
+            # Gripper geometry
+            back = center - finger_length * approach
+            half_width = max(0.004, width / 2.0)
 
-            # Gripper geometry in the local TCP frame
-            local_points = np.array([
-                # Left finger
-                [0, -half_width, 0],
-                [-finger_length, -half_width, 0],
+            left_back = back + half_width * closing
+            right_back = back - half_width * closing
 
-                # Right finger
-                [0, half_width, 0],
-                [-finger_length, half_width, 0],
-
-                # Connect two fingers
-                [-finger_length, -half_width, 0],
-                [-finger_length, half_width, 0],
-
-                # Wrist
-                [-finger_length, 0, 0],
-                [-finger_length - wrist_length, 0, 0],
-
-            ], dtype=np.float32)
-
-            # Transform from gripper frame to cloud frame
-            world_points = (
-                local_points @ rotation.T + translation
-            )
+            left_tip = center + half_width * closing
+            right_tip = center - half_width * closing
 
             marker = Marker()
-            # Visualization uses the latest available transform. This prevents
-            # a one-shot marker update being discarded while the camera's TF
-            # tree is still being discovered by RViz.
-            marker.header.frame_id = source_msg.header.frame_id
+            marker.header = source_msg.header
             marker.frame_locked = True
             marker.ns = "grasp_candidates"
             marker.id = i
 
             marker.type = Marker.LINE_LIST
             marker.action = Marker.ADD
-
             marker.pose.orientation.w = 1.0
 
-            # Line thickness in metres
-            marker.scale.x = 0.01
-            marker.scale.y = 0.01
-            marker.scale.z = 0.01
+            # Thin lines
+            marker.scale.x = 0.003
 
             # Green gripper
             marker.color.r = 0.0
             marker.color.g = 1.0
-            marker.color.b = 0.0
-            marker.color.a = 1.0
+            marker.color.b = 0.15
+            marker.color.a = 0.9
 
-            for p in world_points:
-                point = Point()
-                point.x = float(p[0])
-                point.y = float(p[1])
-                point.z = float(p[2])
+            # Four lines representing the gripper
+            for start, end in (
+                (back - wrist_length * approach, center),
+                (left_back, left_tip),
+                (right_back, right_tip),
+                (left_back, right_back),
+            ):
+                marker.points.append(
+                    Point(
+                        x=float(start[0]),
+                        y=float(start[1]),
+                        z=float(start[2]),
+                    )
+                )
 
-                marker.points.append(point)
+                marker.points.append(
+                    Point(
+                        x=float(end[0]),
+                        y=float(end[1]),
+                        z=float(end[2]),
+                    )
+                )
 
             marker_array.markers.append(marker)
 
@@ -243,6 +232,15 @@ class PredictGraspNode(Node):
         poses = prediction["grasp_poses"][0].cpu().numpy()
         widths = prediction["grasp_widths"][0].cpu().numpy()
         anchors = prediction["anchor_indices"][0].cpu().numpy()
+
+        # Convert GraspNet rotation convention to OpenArm TCP
+        remap = np.array([
+            [ 0.0, 0.0, 1.0],
+            [ 0.0, 1.0, 0.0],
+            [-1.0, 0.0, 0.0],
+        ], dtype=np.float32)
+
+        poses[:, :3, :3] = poses[:, :3, :3] @ remap
 
         return poses, widths, anchors
 
