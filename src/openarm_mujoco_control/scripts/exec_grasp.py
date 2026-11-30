@@ -7,6 +7,9 @@ from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.action import ActionClient
 from rclpy.task import Future
+from rclpy.duration import Duration
+from rclpy.time import Time
+
 from visualization_msgs.msg import Marker, MarkerArray
 from geometry_msgs.msg import PoseArray, PoseStamped, Point
 from action_msgs.msg import GoalStatus
@@ -19,6 +22,11 @@ from moveit_msgs.msg import (
 from shape_msgs.msg import SolidPrimitive
 from moveit_msgs.action import MoveGroup, ExecuteTrajectory
 from moveit_msgs.srv import GetCartesianPath, GetPositionIK
+from control_msgs.action import FollowJointTrajectory
+from trajectory_msgs.msg import JointTrajectoryPoint
+
+from tf2_ros import Buffer, TransformListener
+from tf2_geometry_msgs import do_transform_pose_stamped
 from scipy.spatial.transform import Rotation
 import numpy as np
 
@@ -43,6 +51,17 @@ class ExecGrasp(Node):
             "cartesian.jump_threshold": 0.0,
             "cartesian.avoid_collisions": True,
             "cartesian.min_fraction": 1.0,
+            
+            # Gripper
+            "gripper.action_name": "/left_gripper_controller/follow_joint_trajectory",
+            "gripper.joint_names": ["openarm_left_finger_joint1"],
+            "gripper.open_position": 0.035,
+            "gripper.closed_position": 0.0,
+            "gripper.duration": 2.0,
+
+            # Lifting
+            "lift.distance": 0.05,
+            "lift.reference_frame": "world",
         }
 
         for p,v in default_params.items():
@@ -76,6 +95,25 @@ class ExecGrasp(Node):
         self.move_group_client = ActionClient(
             self, MoveGroup, "/move_action",
         )
+        self.gripper_client = ActionClient(
+            self,
+            FollowJointTrajectory,
+            self.get_parameter("gripper.action_name").value,
+        )
+        # TF
+        self.tf_buffer = Buffer()
+        self.tf_listener = TransformListener(
+            self.tf_buffer,
+            self,
+        )
+
+        # Execution state
+        self.busy = False
+        self.chosen_grasp = None
+
+        # Grasp candidate selection
+        self.grasp_candidates = []
+        self.grasp_index = 0
         
         self.get_logger().info("=== exec_grasp_node initialized! ===")
 
@@ -143,129 +181,337 @@ class ExecGrasp(Node):
 
         self.debug_pose_pub.publish(marker_array)
 
-    def ik_callback(self, future: Future, target: PoseStamped):
+    def pre_grasp_ik_callback(
+        self,
+        future: Future,
+        target: PoseStamped,
+    ):
         try:
             response = future.result()
-        except Exception as exc:
-            self.get_logger().error(f"IK failed: {exc}")
-            return
 
-        code = response.error_code.val
+            code = response.error_code.val
 
-        if code != MoveItErrorCodes.SUCCESS:
-            self.get_logger().warning(
-                f"No valid IK solution: "
-                f"{self.moveit_error_name(code)}"
+            if code != MoveItErrorCodes.SUCCESS:
+                if code in (
+                    MoveItErrorCodes.NO_IK_SOLUTION,
+                    MoveItErrorCodes.TIMED_OUT,
+                ):
+                    self.reject_grasp(
+                        f"Pre-grasp IK: {self.moveit_error_name(code)}"
+                    )
+                else:
+                    self.execution_failed(
+                        f"IK service error: {self.moveit_error_name(code)}"
+                    )
+                return
+
+            self.get_logger().info(
+                "Valid pre-grasp IK found"
             )
-            return
 
-        self.get_logger().info("Valid IK solution found")
+            # Store the valid pre-grasp target
+            self.pre_grasp_target = deepcopy(target)
 
-        self.move_to_pose(
-            target,
-            position_tolerance=self.get_parameter("constraints.position_tolerance").value,
-            orientation_tolerance=self.get_parameter("constraints.orientation_tolerance").value,
-        )
+            # Check final grasp IK using the pre-grasp
+            # IK solution as the initial joint configuration
+            self.check_ik(
+                target=self.chosen_grasp,
+                done_callback=self.grasp_ik_callback,
+                seed_state=response.solution,
+            )
 
-    def check_ik(self, target: PoseStamped):
+        except Exception as exc:
+            self.execution_failed(f"Pre-grasp IK failed: {exc}")
+
+    def grasp_ik_callback(
+        self,
+        future: Future,
+        target: PoseStamped,
+    ):
+        try:
+            response = future.result()
+
+            code = response.error_code.val
+
+            if code != MoveItErrorCodes.SUCCESS:
+                if code in (
+                    MoveItErrorCodes.NO_IK_SOLUTION,
+                    MoveItErrorCodes.TIMED_OUT,
+                ):
+                    self.reject_grasp(
+                        f"Grasp IK: {self.moveit_error_name(code)}"
+                    )
+                else:
+                    self.execution_failed(
+                        f"IK service error: {self.moveit_error_name(code)}"
+                    )
+                return
+
+            self.get_logger().info(
+                f"=== Selected grasp candidate "
+                f"{self.grasp_index + 1} ==="
+            )
+
+            self.move_to_pose(
+                self.pre_grasp_target,
+                position_tolerance=self.get_parameter(
+                    "constraints.position_tolerance"
+                ).value,
+                orientation_tolerance=self.get_parameter(
+                    "constraints.orientation_tolerance"
+                ).value,
+            )
+
+        except Exception as exc:
+            self.execution_failed(f"Grasp IK failed: {exc}")
+
+    def check_ik(
+        self,
+        target: PoseStamped,
+        done_callback,
+        seed_state=None,
+    ):
         if not self.ik_client.service_is_ready():
-            self.get_logger().error("IK service unavailable")
+            self.execution_failed("IK service unavailable")
             return
 
         request = GetPositionIK.Request()
 
-        request.ik_request.group_name = self.arm_group
-        request.ik_request.ik_link_name = self.ee_link
-        request.ik_request.pose_stamped = target
+        ik = request.ik_request
 
-        request.ik_request.robot_state.is_diff = True
+        ik.group_name = self.arm_group
+        ik.ik_link_name = self.ee_link
+        ik.pose_stamped = target
 
-        request.ik_request.timeout.sec = 2
-        request.ik_request.avoid_collisions = False
+        if seed_state is not None:
+            ik.robot_state = deepcopy(seed_state)
+
+        ik.robot_state.is_diff = True
+
+        ik.timeout.sec = 1
+        ik.avoid_collisions = True
 
         future = self.ik_client.call_async(request)
 
         future.add_done_callback(
-            lambda f: self.ik_callback(f, target)
+            lambda f: done_callback(f, target)
         )
-    
-    def grasp_pose_callback(self, msg: PoseArray):
-        if not msg.poses:
-            self.get_logger().warning("Received an empty grasp candidate array")
+
+    def move_gripper(self, position: float, done_callback):
+        if not self.gripper_client.server_is_ready():
+            self.execution_failed("Gripper server unavailable")
             return
-        if not msg.header.frame_id:
-            self.get_logger().error("Grasp candidates have an empty frame_id")
-            return
-        chosen_grasp = PoseStamped()
-        chosen_grasp.header = msg.header
-        chosen_grasp.pose = msg.poses[0]
-        self.chosen_grasp = chosen_grasp
-        self.get_logger().info(
-            "Planning candidate 0 in frame '%s': "
-            "position=(%.4f, %.4f, %.4f), quaternion=(%.4f, %.4f, %.4f, %.4f)"
-            % (
-                chosen_grasp.header.frame_id,
-                chosen_grasp.pose.position.x,
-                chosen_grasp.pose.position.y,
-                chosen_grasp.pose.position.z,
-                chosen_grasp.pose.orientation.x,
-                chosen_grasp.pose.orientation.y,
-                chosen_grasp.pose.orientation.z,
-                chosen_grasp.pose.orientation.w,
+
+        goal = FollowJointTrajectory.Goal()
+
+        joint_names = self.get_parameter(
+            "gripper.joint_names"
+        ).value
+
+        goal.trajectory.joint_names = joint_names
+
+        point = JointTrajectoryPoint()
+
+        point.positions = [float(position)] * len(joint_names)
+
+        point.time_from_start = Duration(
+            seconds=self.get_parameter("gripper.duration").value
+        ).to_msg()
+
+        goal.trajectory.points = [point]
+
+        future = self.gripper_client.send_goal_async(goal)
+
+        future.add_done_callback(
+            lambda f: self.gripper_response_callback(
+                f,
+                done_callback,
             )
         )
-        self.pre_grasp(
-            # grasp_pose=chosen_grasp,
-            pre_grasp_dist=float(self.get_parameter("pre_grasp_dist").value)
+
+    def gripper_response_callback(self, future, done_callback):
+        try:
+            goal_handle = future.result()
+
+            if not goal_handle.accepted:
+                self.execution_failed("Gripper goal rejected")
+                return
+
+            result_future = goal_handle.get_result_async()
+
+            result_future.add_done_callback(
+                lambda f: self.gripper_result_callback(
+                    f,
+                    done_callback,
+                )
+            )
+
+        except Exception as exc:
+            self.execution_failed(str(exc))
+
+    def gripper_result_callback(self, future, done_callback):
+        try:
+            response = future.result()
+
+            success = (
+                response.status == GoalStatus.STATUS_SUCCEEDED
+                and response.result.error_code
+                    == FollowJointTrajectory.Result.SUCCESSFUL
+            )
+
+            if not success:
+                self.execution_failed(
+                    f"Gripper motion failed: "
+                    f"{response.result.error_string}"
+                )
+                return
+
+            self.get_logger().info("Gripper motion completed")
+
+            done_callback()
+
+        except Exception as exc:
+            self.execution_failed(str(exc))
+        except Exception as exc:
+            self.execution_failed(str(exc))
+
+    def open_gripper(self):
+        self.get_logger().info("Opening gripper...")
+
+        self.move_gripper(
+            position=self.get_parameter("gripper.open_position").value,
+            done_callback=self.try_next_grasp,
         )
-        # self.approach()
-        # self.close_gripper()
-        # self.handover()
-        
-    def pre_grasp(self, pre_grasp_dist=0.05):
+
+    def close_gripper(self):
+        self.get_logger().info("Closing gripper...")
+
+        self.move_gripper(
+            position=self.get_parameter(
+                "gripper.closed_position"
+            ).value,
+            done_callback=self.lift,
+        )    
+
+    def grasp_pose_callback(self, msg: PoseArray):
+        if self.busy:
+            self.get_logger().warning(
+                "Grasp execution in progress"
+            )
+            return
+
+        if not msg.poses or not msg.header.frame_id:
+            return
+
+        try:
+            reference_frame = self.get_parameter(
+                "lift.reference_frame"
+            ).value
+
+            transform = self.tf_buffer.lookup_transform(
+                reference_frame,
+                msg.header.frame_id,
+                Time.from_msg(msg.header.stamp),
+            )
+
+            candidates = []
+
+            for pose in msg.poses:
+                candidate = PoseStamped()
+                candidate.header = deepcopy(msg.header)
+                candidate.pose = deepcopy(pose)
+
+                candidate = do_transform_pose_stamped(
+                    candidate,
+                    transform,
+                )
+
+                candidates.append(candidate)
+
+        except Exception as exc:
+            self.get_logger().error(
+                f"Grasp transformation failed: {exc}"
+            )
+            return
+
+        self.grasp_candidates = candidates
+        self.grasp_index = 0
+        self.chosen_grasp = None
+        self.busy = True
+
+        self.get_logger().info(
+            f"Received {len(self.grasp_candidates)} grasp candidates"
+        )
+
+        self.open_gripper()
+
+    def try_next_grasp(self):
+        if self.grasp_index >= len(self.grasp_candidates):
+            self.get_logger().warning(
+                "No feasible IK found for any grasp candidate"
+            )
+
+            self.chosen_grasp = None
+            self.grasp_candidates = []
+            self.busy = False
+            return
+
+        self.chosen_grasp = deepcopy(
+            self.grasp_candidates[self.grasp_index]
+        )
+
+        self.get_logger().info(
+            f"Testing grasp candidate "
+            f"{self.grasp_index + 1}/{len(self.grasp_candidates)}"
+        )
+
+        self.pre_grasp()
+
+    def reject_grasp(self, reason: str):
+        self.get_logger().warning(
+            f"Candidate {self.grasp_index + 1} rejected: {reason}"
+        )
+
+        self.grasp_index += 1
+
+        self.try_next_grasp()
+
+    def pre_grasp(self):
         target = deepcopy(self.chosen_grasp)
 
+        distance = self.get_parameter(
+            "pre_grasp_dist"
+        ).value
+
         q = target.pose.orientation
-        rot = Rotation.from_quat(
+
+        rotation = Rotation.from_quat(
             [q.x, q.y, q.z, q.w]
         ).as_matrix()
 
-        # OpenArm TCP approach direction: local Z-axis
-        approach_direction = rot[:, 2]
+        approach = rotation[:, 2]
 
-        target.pose.position.x -= float(
-            pre_grasp_dist * approach_direction[0]
-        )
-        target.pose.position.y -= float(
-            pre_grasp_dist * approach_direction[1]
-        )
-        target.pose.position.z -= float(
-            pre_grasp_dist * approach_direction[2]
-        )
+        target.pose.position.x -= float(distance * approach[0])
+        target.pose.position.y -= float(distance * approach[1])
+        target.pose.position.z -= float(distance * approach[2])
 
-        self.get_logger().info(
-            f"Pre-grasp position: "
-            f"({target.pose.position.x:.4f}, "
-            f"{target.pose.position.y:.4f}, "
-            f"{target.pose.position.z:.4f})"
-        )
-
-        # Visualize original grasp
+        # Visualize the candidate currently being tested
         self.publish_pose_marker(
             self.chosen_grasp,
             ns="grasp",
-            axis_length=0.05,
         )
 
-        # Visualize pre-grasp
         self.publish_pose_marker(
             target,
             ns="pre_grasp",
-            axis_length=0.05,
         )
 
-        self.check_ik(target)
-    
+        # Check pre-grasp IK first
+        self.check_ik(
+            target=target,
+            done_callback=self.pre_grasp_ik_callback,
+        )
+
     def move_to_pose(
         self,
         target: PoseStamped,
@@ -274,7 +520,7 @@ class ExecGrasp(Node):
         orientation_tolerance: float = 0.15,
     ):
         if not self.move_group_client.server_is_ready():
-            self.get_logger().error("MoveGroup server unavailable")
+            self.execution_failed("MoveGroup server unavailable")
             return
 
         goal = MoveGroup.Goal()
@@ -334,121 +580,279 @@ class ExecGrasp(Node):
         future.add_done_callback(self.goal_response_callback)
 
     def goal_response_callback(self, future: Future):
-        goal_handle = future.result()
-        if not goal_handle.accepted:
-            self.get_logger().error("Goal rejected")
-            return
-        self.get_logger().info("Goal accepted")
-        result_future = goal_handle.get_result_async()
-        result_future.add_done_callback(self.result_callback)
-    
+        try:
+            goal_handle = future.result()
+            if not goal_handle.accepted:
+                self.execution_failed("MoveGroup goal rejected")
+                return
+            self.get_logger().info("Goal accepted")
+            result_future = goal_handle.get_result_async()
+            result_future.add_done_callback(self.result_callback)
+        except Exception as exc:
+            self.execution_failed(f"MoveGroup response failed: {exc}")
+
     def result_callback(self, future: Future):
-        response = future.result()
-        if (
-            response.status ==  GoalStatus.STATUS_SUCCEEDED
-            and response.result.error_code.val == MoveItErrorCodes.SUCCESS
-        ):
-            self.get_logger().info("Reached goal")
-            # transition to approach
-            self.approach()
-        else:
-            code = response.result.error_code.val
-            self.get_logger().error(
-                f"Motion failed: action_status={response.status}, "
-                f"moveit_error={code} ({self.moveit_error_name(code)})"
+        try:
+            response = future.result()
+
+            success = (
+                response.status == GoalStatus.STATUS_SUCCEEDED
+                and response.result.error_code.val
+                    == MoveItErrorCodes.SUCCESS
             )
 
+            if not success:
+                self.execution_failed(
+                    f"Pre-grasp failed: "
+                    f"{response.result.error_code.val}"
+                )
+                return
+
+            self.get_logger().info("Reached pre-grasp")
+
+            self.approach()
+
+        except Exception as exc:
+            self.execution_failed(str(exc))
+
+    def move_cartesian(
+        self,
+        target: PoseStamped,
+        done_callback,
+    ):
+        if not self.cartesian_client.service_is_ready():
+            self.execution_failed("Cartesian service unavailable")
+            return
+
+        request = GetCartesianPath.Request()
+
+        request.header = target.header
+        request.group_name = self.arm_group
+        request.link_name = self.ee_link
+
+        request.start_state.is_diff = True
+
+        request.waypoints = [target.pose]
+
+        cartesian_params = self.get_parameters_by_prefix(
+            "cartesian"
+        )
+
+        for name, param in cartesian_params.items():
+            if hasattr(request, name):
+                setattr(request, name, param.value)
+
+        future = self.cartesian_client.call_async(request)
+
+        future.add_done_callback(
+            lambda f: self.cartesian_callback(
+                f,
+                done_callback,
+            )
+        )
+    
     @staticmethod
     def moveit_error_name(value: int) -> str:
         for name in dir(MoveItErrorCodes):
             if name.isupper() and getattr(MoveItErrorCodes, name, None) == value:
                 return name
         return "UNKNOWN"
-            
+                
     def approach(self):
-        if not self.cartesian_client.service_is_ready():
-            self.get_logger().error("Cartersian path service unavailable!")
+        self.get_logger().info("Approaching object...")
+
+        self.move_cartesian(
+            target=self.chosen_grasp,
+            done_callback=self.close_gripper,
+        )
+
+    def close_gripper(self):
+        self.get_logger().info("Closing gripper...")
+
+        self.move_gripper(
+            position=self.get_parameter("gripper.closed_position").value,
+            done_callback=self.lift,
+        )
+
+    def lift(self):
+        self.get_logger().info("Lifting object...")
+
+        reference_frame = self.get_parameter(
+            "lift.reference_frame"
+        ).value
+
+        lift_distance = self.get_parameter(
+            "lift.distance"
+        ).value
+
+        try:
+            transform = self.tf_buffer.lookup_transform(
+                reference_frame,
+                self.ee_link,
+                Time(),
+            )
+
+        except Exception as exc:
+            self.execution_failed(
+                f"Cannot obtain current TCP pose: {exc}"
+            )
             return
-        self.get_logger().info("Computing approach trajectory...")
-        request = GetCartesianPath.Request()
-        request.header = self.chosen_grasp.header
-        request.group_name = self.arm_group
-        request.link_name = self.ee_link
-        
-        # Start from current robot state
-        request.start_state.is_diff = True
-        # Cartesian target
-        request.waypoints = [self.chosen_grasp.pose]
-        # Cartesian planning configuration
-        cartesian_params = self.get_parameters_by_prefix("cartesian")
-        for n,p in cartesian_params.items():
-            if hasattr(request, n):
-                setattr(request, n, p.value)
-        
-        future = self.cartesian_client.call_async(request)
-        future.add_done_callback(self.cartesian_callback)
-    
-    def cartesian_callback(self, future: Future):
+
+        target = PoseStamped()
+
+        target.header = deepcopy(transform.header)
+
+        translation = transform.transform.translation
+        rotation = transform.transform.rotation
+
+        # Maintain X and Y
+        target.pose.position.x = translation.x
+        target.pose.position.y = translation.y
+
+        # Lift upward in world frame
+        target.pose.position.z = translation.z + lift_distance
+
+        # Maintain current orientation
+        target.pose.orientation = deepcopy(rotation)
+
+        self.publish_pose_marker(
+            target,
+            ns="lift",
+        )
+
+        self.move_cartesian(
+            target=target,
+            done_callback=self.execution_finished,
+        )
+
+    def cartesian_callback(
+        self,
+        future: Future,
+        done_callback,
+    ):
         try:
             response = future.result()
-        except Exception as e:
-            self.get_logger().error(f"Cartesian planning failed: {e}")
-            return
+
+            if response.error_code.val != MoveItErrorCodes.SUCCESS:
+                self.execution_failed(
+                    f"Cartesian planning failed: "
+                    f"{response.error_code.val}"
+                )
+                return
+
+            fraction = response.fraction
+
+            self.get_logger().info(
+                f"Cartesian path computed: {fraction * 100:.2f}%"
+            )
+
+            min_fraction = self.get_parameter(
+                "cartesian.min_fraction"
+            ).value
+
+            if not np.isfinite(fraction) or fraction < min_fraction:
+                self.execution_failed("Incomplete Cartesian path")
+                return
+
+            if not response.solution.joint_trajectory.points:
+                self.execution_failed("Empty Cartesian trajectory")
+                return
+
+            self.exec_traj(
+                response.solution,
+                done_callback,
+            )
+
+        except Exception as exc:
+            self.execution_failed(str(exc))
         
-        if response.error_code.val != MoveItErrorCodes.SUCCESS:
-            self.get_logger().error(f"Cartesian planning erro: {response.error_code.val}")
-            return
-        
-        fraction = response.fraction
-        self.get_logger().info(f"Cartesian path computed: {fraction * 100:.2f}%")
-        if fraction < self.get_parameter("cartesian.min_fraction"):
-            self.get_logger().error("Incomplete Cartesian path")
-            return
-        
-        if not response.solution.joint_trajectory.points:
-            self.get_logger().error("Empty Cartesian trajectory")
-            return
-        
-        self.exec_traj(response.solution)
-        
-    def exec_traj(self, traj):
+    def exec_traj(self, traj, done_callback):
         if not self.exec_traj_client.server_is_ready():
-            self.get_logger().error("ExecuteTrajectory server unavailable!")
+            self.execution_failed(
+                "ExecuteTrajectory server unavailable"
+            )
             return
-        
+
         goal = ExecuteTrajectory.Goal()
         goal.trajectory = traj
+
         future = self.exec_traj_client.send_goal_async(goal)
-        future.add_done_callback(self.exec_traj_res_callback)
+
+        future.add_done_callback(
+            lambda f: self.exec_traj_res_callback(
+                f,
+                done_callback,
+            )
+        )
         
-    def exec_traj_res_callback(self, future: Future):
-        try: 
+    def exec_traj_res_callback(
+        self,
+        future: Future,
+        done_callback,
+    ):
+        try:
             goal_handle = future.result()
-        except Exception as e:
-            self.get_logger().error(str(e))
-            return
-        
-        if not goal_handle.accepted:
-            self.get_logger().error("Trajectory execution rejected!")
-            return
-        
-        result_future = goal_handle.get_resutl_async()
-        result_future.add_done_callback(self.exec_traj_result_callback)
-        
-    def exec_traj_result_callback(self, future: Future):
-        try: 
+
+            if not goal_handle.accepted:
+                self.execution_failed(
+                    "Trajectory execution rejected"
+                )
+                return
+
+            result_future = goal_handle.get_result_async()
+
+            result_future.add_done_callback(
+                lambda f: self.exec_traj_result_callback(
+                    f,
+                    done_callback,
+                )
+            )
+
+        except Exception as exc:
+            self.execution_failed(str(exc))        
+
+    def exec_traj_result_callback(
+        self,
+        future: Future,
+        done_callback,
+    ):
+        try:
             response = future.result()
-        except Exception as e:
-            self.get_logger().error(str(e))
-            return
-        
-        if (
-            response.status == GoalStatus.STATUS_SUCCEEDED
-            and response.result.error_code.val == MoveItErrorCodes.SUCCESS
-        ):
-            self.get_logger().info("Reached grasp pose")
-        else:
-            self.get_logger().error("Trajectory execution failed")
+
+            success = (
+                response.status == GoalStatus.STATUS_SUCCEEDED
+                and response.result.error_code.val
+                    == MoveItErrorCodes.SUCCESS
+            )
+
+            if not success:
+                self.execution_failed(
+                    "Trajectory execution failed"
+                )
+                return
+
+            done_callback()
+
+        except Exception as exc:
+            self.execution_failed(str(exc))
+
+    def execution_finished(self):
+        self.get_logger().info(
+            "=== Grasp and lift completed successfully ==="
+        )
+
+        # Keep holding the object.
+        # Do not automatically accept another grasp.
+
+
+    def execution_failed(self, reason: str):
+        self.get_logger().error(
+            f"=== Grasp execution failed: {reason} ==="
+        )
+
+        # Keep the pipeline locked until the robot state
+        # has been checked and execution is explicitly reset.
+        self.busy = True
 
 def main():
     rclpy.init()

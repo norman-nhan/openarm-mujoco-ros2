@@ -66,10 +66,6 @@ def moveit_and_pipeline_nodes(context: LaunchContext):
             "--x", "0.15",
             "--y", "0.0",
             "--z", "0.82",
-            # "--qx", "-0.7071068",
-            # "--qy", "0.0",
-            # "--qz", "0.7071068",
-            # "--qw", "0.0",
             "--qx", "0.0",
             "--qy", "0.7071068",
             "--qz", "0.0",
@@ -101,8 +97,8 @@ def moveit_and_pipeline_nodes(context: LaunchContext):
         Node(package="openarm_mujoco_control", executable="register_collision_obj.py", output="screen"),
         Node(package="openarm_mujoco_control", executable="obj_detect_node.py", output="screen"),
         Node(package="openarm_mujoco_control", executable="detect_affordance_node.py", output="screen"),
-        Node(package="openarm_mujoco_control", executable="predict_grasp_node.py", output="screen"),
-        # Node(package="openarm_mujoco_control", executable="predict_graspnet_node.py", output="screen"),
+        # Node(package="openarm_mujoco_control", executable="predict_grasp_node.py", output="screen"),
+        Node(package="openarm_mujoco_control", executable="predict_graspnet_node.py", output="screen"),
         Node(package="openarm_mujoco_control", executable="exec_grasp.py", output="screen"),
     ]
 
