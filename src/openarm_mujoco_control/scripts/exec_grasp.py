@@ -10,6 +10,7 @@ from rclpy.task import Future
 from rclpy.duration import Duration
 from rclpy.time import Time
 
+from sensor_msgs.msg import JointState
 from visualization_msgs.msg import Marker, MarkerArray
 from geometry_msgs.msg import PoseArray, PoseStamped, Point
 from action_msgs.msg import GoalStatus
@@ -20,13 +21,16 @@ from moveit_msgs.msg import (
     OrientationConstraint
 )
 from shape_msgs.msg import SolidPrimitive
-from moveit_msgs.action import MoveGroup, ExecuteTrajectory
-from moveit_msgs.srv import GetCartesianPath, GetPositionIK
-from control_msgs.action import FollowJointTrajectory
 from trajectory_msgs.msg import JointTrajectoryPoint
+
+from moveit_msgs.action import MoveGroup, ExecuteTrajectory
+from control_msgs.action import FollowJointTrajectory
+
+from moveit_msgs.srv import GetCartesianPath, GetPositionIK
 
 from tf2_ros import Buffer, TransformListener
 from tf2_geometry_msgs import do_transform_pose_stamped
+
 from scipy.spatial.transform import Rotation
 import numpy as np
 
@@ -53,11 +57,9 @@ class ExecGrasp(Node):
             "cartesian.min_fraction": 1.0,
             
             # Gripper
-            "gripper.action_name": "/left_gripper_controller/follow_joint_trajectory",
-            "gripper.joint_names": ["openarm_left_finger_joint1"],
             "gripper.open_position": 0.035,
             "gripper.closed_position": 0.0,
-            "gripper.duration": 2.0,
+            "gripper.duration": 5.0,
 
             # Lifting
             "lift.distance": 0.05,
@@ -67,15 +69,29 @@ class ExecGrasp(Node):
         for p,v in default_params.items():
             self.declare_parameter(p, v)
         side = self.get_parameter("side").value
+        
         self.arm_group = f"{side}_arm"
         self.ee_link = f"openarm_{side}_hand_tcp"
         self.gripper_group = f"{side}_gripper"
+        self.gripper_joint_name = f"openarm_{side}_finger_joint1"
+        self.gripper_action_name = f"/{side}_gripper_controller/follow_joint_trajectory"
+
+        # Grasp poses subscription
         self.create_subscription(
             PoseArray,
             self.get_parameter("grasp_pose_topic").value,
             self.grasp_pose_callback,
             qos_profile=qos_profile_sensor_data
         )
+        # Joint states subscription
+        self.gripper_pos = None
+        self.create_subscription(
+            JointState,
+            "/joint_states",
+            self.joint_state_callback,
+            qos_profile=qos_profile_sensor_data
+        )
+
         self.debug_pose_pub = self.create_publisher(
             MarkerArray,
             "/debug_grasp_pose",
@@ -98,7 +114,7 @@ class ExecGrasp(Node):
         self.gripper_client = ActionClient(
             self,
             FollowJointTrajectory,
-            self.get_parameter("gripper.action_name").value,
+            self.gripper_action_name,
         )
         # TF
         self.tf_buffer = Buffer()
@@ -116,6 +132,12 @@ class ExecGrasp(Node):
         self.grasp_index = 0
         
         self.get_logger().info("=== exec_grasp_node initialized! ===")
+
+    # === CALLBACKS ===
+    def joint_state_callback(self, msg: JointState):
+        if self.gripper_joint_name in msg.name:
+            idx = msg.name.index(self.gripper_joint_name)
+            self.gripper_pos = msg.position[idx]
 
     def publish_pose_marker(
         self,
@@ -297,31 +319,35 @@ class ExecGrasp(Node):
             lambda f: done_callback(f, target)
         )
 
+    # === GRIPPER CONTROL ===
     def move_gripper(self, position: float, done_callback):
         if not self.gripper_client.server_is_ready():
             self.execution_failed("Gripper server unavailable")
             return
-
+        if self.gripper_pos is None:
+            self.execution_failed("Gripper joint state unavailable")
+            return
+        
         goal = FollowJointTrajectory.Goal()
+        goal.trajectory.joint_names = [self.gripper_joint_name]
 
-        joint_names = self.get_parameter(
-            "gripper.joint_names"
-        ).value
-
-        goal.trajectory.joint_names = joint_names
-
-        point = JointTrajectoryPoint()
-
-        point.positions = [float(position)] * len(joint_names)
-
-        point.time_from_start = Duration(
-            seconds=self.get_parameter("gripper.duration").value
-        ).to_msg()
-
-        goal.trajectory.points = [point]
+        # generate smooth traj
+        q0 = self.gripper_pos
+        qf = float(position)
+        num_points = 20 # num points decide smoothness
+        duration = float(self.get_parameter("gripper.duration").value)
+        for i in range(1, num_points+1):
+            step = i/num_points
+            # Smoothstep interpolation
+            alpha = 10*step**3 - 15*step**4 + 6*step**5
+            point = JointTrajectoryPoint()
+            point.positions = [q0 + (qf - q0) * alpha]
+            point.time_from_start = Duration(
+                seconds=duration * step
+            ).to_msg()
+            goal.trajectory.points.append(point)
 
         future = self.gripper_client.send_goal_async(goal)
-
         future.add_done_callback(
             lambda f: self.gripper_response_callback(
                 f,
@@ -372,8 +398,6 @@ class ExecGrasp(Node):
 
         except Exception as exc:
             self.execution_failed(str(exc))
-        except Exception as exc:
-            self.execution_failed(str(exc))
 
     def open_gripper(self):
         self.get_logger().info("Opening gripper...")
@@ -382,16 +406,6 @@ class ExecGrasp(Node):
             position=self.get_parameter("gripper.open_position").value,
             done_callback=self.try_next_grasp,
         )
-
-    def close_gripper(self):
-        self.get_logger().info("Closing gripper...")
-
-        self.move_gripper(
-            position=self.get_parameter(
-                "gripper.closed_position"
-            ).value,
-            done_callback=self.lift,
-        )    
 
     def grasp_pose_callback(self, msg: PoseArray):
         if self.busy:
@@ -443,17 +457,14 @@ class ExecGrasp(Node):
             f"Received {len(self.grasp_candidates)} grasp candidates"
         )
 
-        self.open_gripper()
+        try:
+            self.open_gripper()
+        except Exception as exc:
+            self.execution_failed(f"Cannot start grasp execution: {exc}")
 
     def try_next_grasp(self):
         if self.grasp_index >= len(self.grasp_candidates):
-            self.get_logger().warning(
-                "No feasible IK found for any grasp candidate"
-            )
-
-            self.chosen_grasp = None
-            self.grasp_candidates = []
-            self.busy = False
+            self.execution_failed("No feasible IK found for any grasp candidate")
             return
 
         self.chosen_grasp = deepcopy(
@@ -836,23 +847,24 @@ class ExecGrasp(Node):
         except Exception as exc:
             self.execution_failed(str(exc))
 
+    def reset_execution(self):
+        self.chosen_grasp = None
+        self.pre_grasp_target = None
+        self.grasp_candidates = []
+        self.grasp_index = 0
+        self.busy = False
+
     def execution_finished(self):
         self.get_logger().info(
             "=== Grasp and lift completed successfully ==="
         )
-
-        # Keep holding the object.
-        # Do not automatically accept another grasp.
-
+        self.reset_execution()
 
     def execution_failed(self, reason: str):
         self.get_logger().error(
             f"=== Grasp execution failed: {reason} ==="
         )
-
-        # Keep the pipeline locked until the robot state
-        # has been checked and execution is explicitly reset.
-        self.busy = True
+        self.reset_execution()
 
 def main():
     rclpy.init()

@@ -66,7 +66,7 @@ def moveit_and_pipeline_nodes(context: LaunchContext):
         arguments=[
             "--x", "0.15",
             "--y", "0.0",
-            "--z", "0.82",
+            "--z", "0.80",
             "--qx", "0.0",
             "--qy", "0.7071068",
             "--qz", "0.0",
@@ -220,14 +220,14 @@ def generate_launch_description():
         DeclareLaunchArgument("launch_moveit_rviz", default_value="true"),
         DeclareLaunchArgument(
             "enable_gravity_compensation",
-            default_value="false",
+            default_value="true",
             description="Add KDL gravity torque feed-forward through ros2_control",
         ),
         # Start with zero feed-forward even when enabled. Increase this
         # deliberately after checking torque direction on supported hardware.
         DeclareLaunchArgument(
             "gravity_compensation_scale",
-            default_value="0.0",
+            default_value="1.5",
             description="Gravity feed-forward multiplier; validate from 0.0 upward",
         ),
         bringup,

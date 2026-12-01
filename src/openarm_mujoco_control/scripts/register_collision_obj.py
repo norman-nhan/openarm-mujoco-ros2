@@ -12,7 +12,7 @@ from moveit_msgs.srv import ApplyPlanningScene
 
 class CollisionObjPublisher(Node):
     def __init__(self):
-        super().__init__("mujoco_collision_obj_publisher")
+        super().__init__("moveit_planning_scene_publisher")
 
         self.client = self.create_client(
             ApplyPlanningScene,
