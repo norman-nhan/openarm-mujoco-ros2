@@ -19,4 +19,6 @@ ros2 launch openarm_mujoco_control openarm_mujoco.launch.py # run ros2 node
 ```
 ![demo](demo_assets/demo.png)
 ![tf_tree](demo_assets/tf_tree.jpg)
-<div><video controls src="demo_assets/full_system.mp4" muted="false"></video></div>
+<div><video controls src=
+"https://github.com/user-attachments/assets/0fdafc19-263b-49d5-b699-9c15f4e26f42"
+muted="false"></video></div>
