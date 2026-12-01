@@ -17,5 +17,6 @@ python download_ycb.py
 docker compose exec ros2 bash # access container shell
 ros2 launch openarm_mujoco_control openarm_mujoco.launch.py # run ros2 node
 ```
-![demo](images/demo.png)
-![tf_tree](images/tf_tree.jpg)
+![demo](demo_assets/demo.png)
+![tf_tree](demo_assets/tf_tree.jpg)
+<div><video controls src="demo_assets/full_system.mp4" muted="false"></video></div>
