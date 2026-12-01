@@ -10,6 +10,7 @@ from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.parameter_descriptions import ParameterFile, ParameterValue
 from moveit_configs_utils import MoveItConfigsBuilder
 
 
@@ -99,7 +100,73 @@ def moveit_and_pipeline_nodes(context: LaunchContext):
         Node(package="openarm_mujoco_control", executable="detect_affordance_node.py", output="screen"),
         # Node(package="openarm_mujoco_control", executable="predict_grasp_node.py", output="screen"),
         Node(package="openarm_mujoco_control", executable="predict_graspnet_node.py", output="screen"),
-        Node(package="openarm_mujoco_control", executable="exec_grasp.py", output="screen"),
+        Node(
+            package="openarm_mujoco_control", 
+            executable="exec_grasp.py", 
+            parameters=[ParameterFile(os.path.join(control_share, "config", "planning_constraints.yaml"))],
+            output="screen"
+        ),
+    ]
+
+    gravity_compensation = [
+        Node(
+            package="controller_manager",
+            executable="spawner",
+            name="left_gravity_compensation_spawner",
+            arguments=[
+                "left_gravity_compensation_controller",
+                "--controller-manager",
+                "/controller_manager",
+            ],
+            output="screen",
+            condition=IfCondition(LaunchConfiguration("enable_gravity_compensation")),
+        ),
+        Node(
+            package="controller_manager",
+            executable="spawner",
+            name="right_gravity_compensation_spawner",
+            arguments=[
+                "right_gravity_compensation_controller",
+                "--controller-manager",
+                "/controller_manager",
+            ],
+            output="screen",
+            condition=IfCondition(LaunchConfiguration("enable_gravity_compensation")),
+        ),
+        Node(
+            package="openarm_mujoco_control",
+            executable="gravity_compensation_node",
+            name="left_gravity_compensation",
+            output="screen",
+            parameters=[{
+                "robot_description": moveit_params["robot_description"],
+                "root_link": "openarm_body_link0",
+                "tip_link": "openarm_left_hand",
+                "command_topic": "/left_gravity_compensation_controller/commands",
+                "torque_scale": ParameterValue(
+                    LaunchConfiguration("gravity_compensation_scale"),
+                    value_type=float,
+                ),
+            }],
+            condition=IfCondition(LaunchConfiguration("enable_gravity_compensation")),
+        ),
+        Node(
+            package="openarm_mujoco_control",
+            executable="gravity_compensation_node",
+            name="right_gravity_compensation",
+            output="screen",
+            parameters=[{
+                "robot_description": moveit_params["robot_description"],
+                "root_link": "openarm_body_link0",
+                "tip_link": "openarm_right_hand",
+                "command_topic": "/right_gravity_compensation_controller/commands",
+                "torque_scale": ParameterValue(
+                    LaunchConfiguration("gravity_compensation_scale"),
+                    value_type=float,
+                ),
+            }],
+            condition=IfCondition(LaunchConfiguration("enable_gravity_compensation")),
+        ),
     ]
 
     return [
@@ -107,6 +174,7 @@ def moveit_and_pipeline_nodes(context: LaunchContext):
         move_group,
         rviz,
         TimerAction(period=3.0, actions=pipeline),
+        TimerAction(period=5.0, actions=gravity_compensation),
     ]
 
 
@@ -150,6 +218,18 @@ def generate_launch_description():
         DeclareLaunchArgument("right_can_interface", default_value="can0"),
         DeclareLaunchArgument("camera_base_frame", default_value="camera_link"),
         DeclareLaunchArgument("launch_moveit_rviz", default_value="true"),
+        DeclareLaunchArgument(
+            "enable_gravity_compensation",
+            default_value="false",
+            description="Add KDL gravity torque feed-forward through ros2_control",
+        ),
+        # Start with zero feed-forward even when enabled. Increase this
+        # deliberately after checking torque direction on supported hardware.
+        DeclareLaunchArgument(
+            "gravity_compensation_scale",
+            default_value="0.0",
+            description="Gravity feed-forward multiplier; validate from 0.0 upward",
+        ),
         bringup,
         camera,
         OpaqueFunction(function=moveit_and_pipeline_nodes),
