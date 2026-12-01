@@ -32,7 +32,7 @@ ros2 service call /detect_obj openarm_mujoco_control/srv/DetectObj "caption: kni
 muted="false"></video></div>
 
 **TF TREE FROM REAL OPENARM DEMO**
-![tf_tree_real](demo_assets/tf_tree.pdf)
+![tf_tree_real](demo_assets/tf_tree.jpg)
 
 **ROSGRAP FROM REAL OPENARM DEMO**
 ![rosgrasph_real](demo_assets/rosgraph.png)
