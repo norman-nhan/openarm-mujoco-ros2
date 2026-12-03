@@ -12,7 +12,7 @@
 	url = https://github.com/norman-nhan/openarm_ros2
 [submodule "src/openarm_mujoco_control/graspnet-baseline"]
 	path = src/openarm_mujoco_control/graspnet-baseline
-	url = https://github.com/norman-nhan/graspnet-baseline.git
+	url = git@github.com:norman-nhan/graspnet-ACAdapter.git
 [submodule "src/openarm_mujoco_control/graspnetAPI"]
 	path = src/openarm_mujoco_control/graspnetAPI
 	url = https://github.com/graspnet/graspnetAPI.git
